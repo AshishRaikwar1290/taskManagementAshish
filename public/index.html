@@ -1,0 +1,880 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Task Management System</title>
+    <link rel="stylesheet" href="./styles.css">
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body { 
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; 
+            background-color: #f8f9fa;
+        }
+    </style>
+    <script crossorigin src="https://unpkg.com/react@18/umd/react.development.js"></script>
+    <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.development.js"></script>
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+</head>
+<body>
+    <div id="root"></div>
+    <script type="text/babel">
+        const { useState, useEffect, useContext, createContext, useReducer } = React;
+        const { createRoot } = ReactDOM;
+        
+        // Enhanced Token-based API with Security Improvements
+        const delay = (ms) => new Promise(resolve => setTimeout(resolve, ms));
+        
+        // Constants
+        const VALID_TASK_STATUSES = ['pending', 'in-progress', 'completed'];
+        const VALID_USER_ROLES = ['admin', 'user'];
+        const TOKEN_EXPIRY_HOURS = 24;
+        const ALLOWED_UPDATE_FIELDS = ['title', 'description', 'status', 'assignedTo'];
+        
+        // Mock data
+        const mockUsers = [
+          { id: '1', name: 'Admin User', email: 'admin@example.com', role: 'admin' },
+          { id: '2', name: 'John Doe', email: 'john@example.com', role: 'user' },
+          { id: '3', name: 'Jane Smith', email: 'jane@example.com', role: 'user' }
+        ];
+        
+        let mockTasks = [
+          { id: '1', title: 'Setup Project', description: 'Initialize the task management system', status: 'completed', assignedTo: '2', createdBy: '1', createdAt: '2024-01-01', updatedAt: '2024-01-01' },
+          { id: '2', title: 'Design UI', description: 'Create responsive user interface', status: 'in-progress', assignedTo: '3', createdBy: '1', createdAt: '2024-01-02', updatedAt: '2024-01-02' }
+        ];
+        
+        // Utility functions
+        let idCounter = 1000;
+        const generateId = () => (++idCounter).toString();
+        
+        // Validation functions
+        const validateEmail = (email) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
+        const validateTaskData = (data) => {
+          if (!data.title?.trim()) throw new Error('Title is required');
+          if (!data.description?.trim()) throw new Error('Description is required');
+          if (data.status && !VALID_TASK_STATUSES.includes(data.status)) {
+            throw new Error('Invalid status');
+          }
+        };
+        const validateUserData = (data) => {
+          if (!data.name?.trim()) throw new Error('Name is required');
+          if (!validateEmail(data.email)) throw new Error('Invalid email format');
+          if (data.role && !VALID_USER_ROLES.includes(data.role)) {
+            throw new Error('Invalid role');
+          }
+        };
+        
+        // Secure password comparison (timing-safe)
+        const secureCompare = (a, b) => {
+          if (a.length !== b.length) return false;
+          let result = 0;
+          for (let i = 0; i < a.length; i++) {
+            result |= a.charCodeAt(i) ^ b.charCodeAt(i);
+          }
+          return result === 0;
+        };
+        
+        // Enhanced token management
+        const generateToken = (user) => {
+          const payload = { 
+            id: user.id, 
+            email: user.email, 
+            role: user.role, 
+            exp: Date.now() + TOKEN_EXPIRY_HOURS * 60 * 60 * 1000 
+          };
+          return btoa(JSON.stringify(payload));
+        };
+        
+        const validateToken = (token) => {
+          if (!token) throw new Error('Token is required');
+          
+          try {
+            const payload = JSON.parse(atob(token));
+            if (!payload.id || !payload.exp) throw new Error('Invalid token format');
+            if (payload.exp < Date.now()) throw new Error('Token expired');
+            
+            const user = mockUsers.find(u => u.id === payload.id);
+            if (!user) throw new Error('User not found');
+            
+            return user;
+          } catch (error) {
+            if (error.message.includes('Token') || error.message.includes('User')) {
+              throw error;
+            }
+            throw new Error('Invalid token');
+          }
+        };
+        
+        // Sanitize updates to prevent mass assignment
+        const sanitizeUpdates = (updates) => {
+          const sanitized = {};
+          ALLOWED_UPDATE_FIELDS.forEach(field => {
+            if (updates[field] !== undefined) {
+              sanitized[field] = updates[field];
+            }
+          });
+          return sanitized;
+        };
+        
+        const api = {
+          async login(email, password) {
+            if (!email || !password) {
+              throw new Error('Email and password are required');
+            }
+            
+            await delay(500);
+            const user = mockUsers.find(u => u.email === email);
+            
+            // Use secure comparison for password (timing-safe)
+            if (user && secureCompare(password, 'password')) {
+              const token = generateToken(user);
+              return { user, token, isAuthenticated: true };
+            }
+            throw new Error('Invalid credentials');
+          },
+        
+          async getUsers(token) {
+            if (!token) throw new Error('Authentication required');
+            
+            await delay(300);
+            validateToken(token);
+            return mockUsers;
+          },
+        
+          async createUser(userData, token) {
+            if (!token) throw new Error('Authentication required');
+            if (!userData) throw new Error('User data is required');
+            
+            await delay(500);
+            const user = validateToken(token);
+            
+            if (user.role !== 'admin') {
+              throw new Error('Unauthorized: Admin access required');
+            }
+            
+            validateUserData(userData);
+            
+            // Check for duplicate email
+            if (mockUsers.some(u => u.email === userData.email)) {
+              throw new Error('User with this email already exists');
+            }
+            
+            const newUser = { 
+              ...userData, 
+              id: generateId(),
+              role: userData.role || 'user'
+            };
+            mockUsers.push(newUser);
+            return newUser;
+          },
+        
+          async getTasks(token, page = 1, limit = 10) {
+            if (!token) throw new Error('Authentication required');
+            
+            await delay(300);
+            validateToken(token);
+            
+            // Validate pagination parameters
+            const pageNum = Math.max(1, parseInt(page) || 1);
+            const limitNum = Math.min(100, Math.max(1, parseInt(limit) || 10));
+            
+            const start = (pageNum - 1) * limitNum;
+            const tasks = mockTasks.slice(start, start + limitNum);
+            return { tasks, total: mockTasks.length };
+          },
+        
+          async createTask(taskData, token) {
+            if (!token) throw new Error('Authentication required');
+            if (!taskData) throw new Error('Task data is required');
+            
+            await delay(500);
+            const user = validateToken(token);
+            
+            validateTaskData(taskData);
+            
+            // Validate assignedTo if provided
+            if (taskData.assignedTo && !mockUsers.find(u => u.id === taskData.assignedTo)) {
+              throw new Error('Assigned user not found');
+            }
+            
+            const newTask = {
+              id: generateId(),
+              title: taskData.title.trim(),
+              description: taskData.description.trim(),
+              status: taskData.status || 'pending',
+              assignedTo: taskData.assignedTo || null,
+              createdBy: user.id,
+              createdAt: new Date().toISOString(),
+              updatedAt: new Date().toISOString()
+            };
+            
+            mockTasks.push(newTask);
+            return newTask;
+          },
+        
+          async updateTask(id, updates, token) {
+            if (!token) throw new Error('Authentication required');
+            if (!id) throw new Error('Task ID is required');
+            if (!updates) throw new Error('Update data is required');
+            
+            await delay(500);
+            const user = validateToken(token);
+            
+            // Find task and get index in one operation (performance optimization)
+            const taskIndex = mockTasks.findIndex(t => t.id === id);
+            if (taskIndex === -1) throw new Error('Task not found');
+            
+            const task = mockTasks[taskIndex];
+            
+            // Authorization check
+            if (user.role !== 'admin' && task.createdBy !== user.id) {
+              throw new Error('Unauthorized: Can only edit your own tasks');
+            }
+            
+            // Sanitize updates to prevent mass assignment
+            const sanitizedUpdates = sanitizeUpdates(updates);
+            
+            // Validate updates
+            if (sanitizedUpdates.title !== undefined) {
+              if (!sanitizedUpdates.title?.trim()) throw new Error('Title cannot be empty');
+              sanitizedUpdates.title = sanitizedUpdates.title.trim();
+            }
+            
+            if (sanitizedUpdates.description !== undefined) {
+              if (!sanitizedUpdates.description?.trim()) throw new Error('Description cannot be empty');
+              sanitizedUpdates.description = sanitizedUpdates.description.trim();
+            }
+            
+            if (sanitizedUpdates.status && !VALID_TASK_STATUSES.includes(sanitizedUpdates.status)) {
+              throw new Error('Invalid status');
+            }
+            
+            if (sanitizedUpdates.assignedTo && !mockUsers.find(u => u.id === sanitizedUpdates.assignedTo)) {
+              throw new Error('Assigned user not found');
+            }
+            
+            // Update task
+            mockTasks[taskIndex] = { 
+              ...task, 
+              ...sanitizedUpdates, 
+              updatedAt: new Date().toISOString() 
+            };
+            
+            return mockTasks[taskIndex];
+          },
+        
+          async deleteTask(id, token) {
+            if (!token) throw new Error('Authentication required');
+            if (!id) throw new Error('Task ID is required');
+            
+            await delay(500);
+            const user = validateToken(token);
+            
+            const task = mockTasks.find(t => t.id === id);
+            if (!task) throw new Error('Task not found');
+            
+            // Authorization check
+            if (user.role !== 'admin' && task.createdBy !== user.id) {
+              throw new Error('Unauthorized: Can only delete your own tasks');
+            }
+            
+            mockTasks = mockTasks.filter(t => t.id !== id);
+            return { success: true };
+          }
+        };
+        
+        // Auth Context
+        const AuthContext = createContext();
+        
+        const authReducer = (state, action) => {
+          switch (action.type) {
+            case 'LOGIN':
+              localStorage.setItem('auth', JSON.stringify(action.payload));
+              return action.payload;
+            case 'LOGOUT':
+              localStorage.removeItem('auth');
+              return { user: null, token: null, isAuthenticated: false };
+            case 'RESTORE':
+              return action.payload;
+            default:
+              return state;
+          }
+        };
+        
+        const AuthProvider = ({ children }) => {
+          const [auth, dispatch] = useReducer(authReducer, {
+            user: null,
+            token: null,
+            isAuthenticated: false
+          });
+        
+          useEffect(() => {
+            const stored = localStorage.getItem('auth');
+            if (stored) {
+              dispatch({ type: 'RESTORE', payload: JSON.parse(stored) });
+            }
+          }, []);
+        
+          const login = (authData) => {
+            dispatch({ type: 'LOGIN', payload: authData });
+          };
+        
+          const logout = () => {
+            dispatch({ type: 'LOGOUT' });
+          };
+        
+          return React.createElement(AuthContext.Provider, { value: { auth, login, logout } }, children);
+        };
+        
+        const useAuth = () => {
+          const context = useContext(AuthContext);
+          if (!context) {
+            throw new Error('useAuth must be used within AuthProvider');
+          }
+          return context;
+        };
+        
+        // Login Component
+        const Login = () => {
+          const [email, setEmail] = useState('admin@example.com');
+          const [password, setPassword] = useState('password');
+          const [loading, setLoading] = useState(false);
+          const [error, setError] = useState('');
+          const { login } = useAuth();
+        
+          const handleSubmit = async (e) => {
+            e.preventDefault();
+            setLoading(true);
+            setError('');
+            
+            try {
+              const authData = await api.login(email, password);
+              login(authData);
+            } catch (err) {
+              setError(err.message);
+            } finally {
+              setLoading(false);
+            }
+          };
+        
+          return React.createElement('div', { className: 'container' },
+            React.createElement('form', { onSubmit: handleSubmit, className: 'form' },
+              React.createElement('h2', { className: 'title' }, 'Task Management Login'),
+              error && React.createElement('div', { className: 'error' }, error),
+              React.createElement('input', {
+                type: 'email',
+                placeholder: 'Email',
+                value: email,
+                onChange: (e) => setEmail(e.target.value),
+                className: 'input',
+                required: true
+              }),
+              React.createElement('input', {
+                type: 'password',
+                placeholder: 'Password',
+                value: password,
+                onChange: (e) => setPassword(e.target.value),
+                className: 'input',
+                required: true
+              }),
+              React.createElement('button', {
+                type: 'submit',
+                disabled: loading,
+                className: 'button'
+              }, loading ? 'Logging in...' : 'Login'),
+              React.createElement('div', { className: 'hint' }, 'Default: admin@example.com / password')
+            )
+          );
+        };
+        
+        // Navigation Component
+        const Navigation = ({ currentView, setCurrentView }) => {
+          const { auth, logout } = useAuth();
+          
+          return React.createElement('nav', { className: 'nav' },
+            React.createElement('h3', { className: 'title' }, 'Task Manager'),
+            React.createElement('div', { className: 'navButtons' },
+              React.createElement('button', {
+                onClick: () => setCurrentView('tasks'),
+                className: `navButton ${currentView === 'tasks' ? 'active' : ''}`
+              }, 'Tasks'),
+              React.createElement('button', {
+                onClick: () => setCurrentView('users'),
+                className: `navButton ${currentView === 'users' ? 'active' : ''}`
+              }, 'Users')
+            ),
+            React.createElement('div', { className: 'userInfo' },
+              React.createElement('span', null, `${auth.user.name} (${auth.user.role})`),
+              React.createElement('button', {
+                onClick: logout,
+                className: 'logoutButton'
+              }, 'Logout')
+            )
+          );
+        };
+        
+        // Tasks Component
+        const Tasks = () => {
+          const [tasks, setTasks] = useState([]);
+          const [users, setUsers] = useState([]);
+          const [loading, setLoading] = useState(true);
+          const [showForm, setShowForm] = useState(false);
+          const [showDeleteModal, setShowDeleteModal] = useState(false);
+          const [taskToDelete, setTaskToDelete] = useState(null);
+          const [editingTask, setEditingTask] = useState(null);
+          const [page, setPage] = useState(1);
+          const [total, setTotal] = useState(0);
+          const [formData, setFormData] = useState({ title: '', description: '', status: 'pending', assignedTo: '' });
+          const { auth, logout } = useAuth();
+          
+          useEffect(() => {
+            loadTasks();
+            loadUsers();
+          }, [page]);
+          
+          const loadTasks = async () => {
+            try {
+              const result = await api.getTasks(auth.token, page, 3);
+              setTasks(result.tasks);
+              setTotal(result.total);
+            } catch (error) {
+              if (error.message === 'Invalid token' || error.message === 'Token expired') {
+                logout();
+                return;
+              }
+              console.error('Failed to load tasks:', error);
+            } finally {
+              setLoading(false);
+            }
+          };
+          
+          const loadUsers = async () => {
+            try {
+              const users = await api.getUsers(auth.token, 1, 100);
+              setUsers(users);
+            } catch (error) {
+              if (error.message === 'Invalid token' || error.message === 'Token expired') {
+                logout();
+                return;
+              }
+              console.error('Failed to load users:', error);
+            }
+          };
+          
+          const handleSubmit = async (e) => {
+            e.preventDefault();
+            try {
+              if (editingTask) {
+                await api.updateTask(editingTask.id, formData, auth.token);
+              } else {
+                await api.createTask({ ...formData, createdBy: auth.user.id }, auth.token);
+              }
+              setFormData({ title: '', description: '', status: 'pending', assignedTo: '' });
+              setShowForm(false);
+              setEditingTask(null);
+              loadTasks();
+            } catch (error) {
+              if (error.message === 'Invalid token' || error.message === 'Token expired') {
+                logout();
+                return;
+              }
+              console.error('Failed to save task:', error);
+            }
+          };
+          
+          const handleEdit = (task) => {
+            setEditingTask(task);
+            setFormData({
+              title: task.title,
+              description: task.description,
+              status: task.status,
+              assignedTo: task.assignedTo || ''
+            });
+            setShowForm(true);
+          };
+          
+          const handleDelete = (task) => {
+            setTaskToDelete(task);
+            setShowDeleteModal(true);
+          };
+          
+          const confirmDeleteTask = async () => {
+            try {
+              await api.deleteTask(taskToDelete.id, auth.token);
+              setShowDeleteModal(false);
+              setTaskToDelete(null);
+              loadTasks();
+            } catch (error) {
+              if (error.message === 'Invalid token' || error.message === 'Token expired') {
+                logout();
+                return;
+              }
+              console.error('Failed to delete task:', error);
+            }
+          };
+          
+          const cancelDeleteTask = () => {
+            setShowDeleteModal(false);
+            setTaskToDelete(null);
+          };
+          
+          const canEdit = (task) => {
+            return auth.user.role === 'admin' || task.createdBy == auth.user.id;
+          };
+          
+          const getUserName = (userId) => {
+            const user = users.find(u => u.id == userId);
+            return user ? user.name : 'Unknown';
+          };
+          
+          if (loading) return React.createElement('div', { className: 'loading' }, 'Loading...');
+          
+          return React.createElement('div', { className: 'taskContainer' },
+            React.createElement('div', { className: 'header' },
+              React.createElement('h2', null, 'Tasks'),
+              React.createElement('button', {
+                onClick: () => setShowForm(true),
+                className: 'addButton'
+              }, 'Add Task')
+            ),
+            showForm && React.createElement('div', {
+              className: 'modal',
+              onClick: (e) => {
+                if (e.target === e.currentTarget) {
+                  setShowForm(false);
+                  setEditingTask(null);
+                  setFormData({ title: '', description: '', status: 'pending', assignedTo: '' });
+                }
+              }
+            },
+              React.createElement('div', {
+                className: 'modalContent'
+              },
+                React.createElement('form', { onSubmit: handleSubmit },
+                  React.createElement('h3', { className: 'formTitle' }, editingTask ? 'Edit Task' : 'Create Task'),
+                  React.createElement('input', {
+                    type: 'text',
+                    placeholder: 'Title',
+                    value: formData.title,
+                    onChange: (e) => setFormData({...formData, title: e.target.value}),
+                    className: 'input',
+                    required: true
+                  }),
+                  React.createElement('textarea', {
+                    placeholder: 'Description',
+                    value: formData.description,
+                    onChange: (e) => setFormData({...formData, description: e.target.value}),
+                    className: 'textarea',
+                    required: true
+                  }),
+                  React.createElement('select', {
+                    value: formData.status,
+                    onChange: (e) => setFormData({...formData, status: e.target.value}),
+                    className: 'select'
+                  },
+                    React.createElement('option', { value: 'pending' }, 'Pending'),
+                    React.createElement('option', { value: 'in-progress' }, 'In Progress'),
+                    React.createElement('option', { value: 'completed' }, 'Completed')
+                  ),
+                  React.createElement('select', {
+                    value: formData.assignedTo,
+                    onChange: (e) => setFormData({...formData, assignedTo: e.target.value}),
+                    className: 'select'
+                  },
+                    React.createElement('option', { value: '' }, 'Unassigned'),
+                    users.map(user => React.createElement('option', { key: user.id, value: user.id }, user.name))
+                  ),
+                  React.createElement('div', { className: 'formActions' },
+                    React.createElement('button', {
+                      type: 'button',
+                      onClick: () => { setShowForm(false); setEditingTask(null); setFormData({ title: '', description: '', status: 'pending', assignedTo: '' }); },
+                      className: 'cancelButton'
+                    }, 'Cancel'),
+                    React.createElement('button', {
+                      type: 'submit',
+                      className: 'submitButton'
+                    }, editingTask ? 'Update' : 'Create')
+                  )
+                )
+              )
+            ),
+            React.createElement('div', { className: 'taskList' },
+              tasks.map(task =>
+                React.createElement('div', {
+                  key: task.id,
+                  className: 'taskCard'
+                },
+                  React.createElement('div', { className: 'taskHeader' },
+                    React.createElement('h4', { className: 'taskTitle' }, task.title),
+                    React.createElement('span', {
+                      className: `statusBadge ${task.status === 'completed' ? 'statusCompleted' : task.status === 'in-progress' ? 'statusInProgress' : 'statusPending'}`
+                    }, task.status)
+                  ),
+                  React.createElement('p', { className: 'taskDescription' }, task.description),
+                  React.createElement('div', { className: 'taskMeta' },
+                    React.createElement('span', null, `Assigned to: ${task.assignedTo ? getUserName(task.assignedTo) : 'Unassigned'}`),
+                    React.createElement('span', null, `Created by: ${getUserName(task.createdBy)}`)
+                  ),
+                  canEdit(task) && React.createElement('div', { className: 'taskActions' },
+                    React.createElement('button', {
+                      onClick: () => handleEdit(task),
+                      className: 'editButton'
+                    }, 'Edit'),
+                    React.createElement('button', {
+                      onClick: () => handleDelete(task),
+                      className: 'deleteButton'
+                    }, 'Delete')
+                  )
+                )
+              )
+            ),
+            React.createElement('div', { className: 'pagination' },
+              React.createElement('button', {
+                onClick: () => setPage(p => Math.max(1, p - 1)),
+                disabled: page === 1,
+                className: 'paginationButton'
+              }, 'Previous'),
+              React.createElement('span', { className: 'pageInfo' },
+                `Page ${page} of ${Math.ceil(total / 3)}`
+              ),
+              React.createElement('button', {
+                onClick: () => setPage(p => p + 1),
+                disabled: page >= Math.ceil(total / 3),
+                className: 'paginationButton'
+              }, 'Next')
+            ),
+            showDeleteModal && React.createElement('div', { className: 'modal' },
+              React.createElement('div', { className: 'modalContent deleteModal' },
+                React.createElement('h3', null, 'Delete Task'),
+                React.createElement('p', null, 
+                  `Are you sure you want to delete task "${taskToDelete?.title}"? This action cannot be undone.`
+                ),
+                React.createElement('div', { className: 'deleteActions' },
+                  React.createElement('button', {
+                    onClick: cancelDeleteTask,
+                    className: 'cancelButton'
+                  }, 'Cancel'),
+                  React.createElement('button', {
+                    onClick: confirmDeleteTask,
+                    className: 'submitButton'
+                  }, 'Delete')
+                )
+              )
+            )
+          );
+        };
+        
+        // Users Component
+        const Users = () => {
+          const [users, setUsers] = useState([]);
+          const [loading, setLoading] = useState(true);
+          const [showForm, setShowForm] = useState(false);
+          const [showDeleteModal, setShowDeleteModal] = useState(false);
+          const [userToDelete, setUserToDelete] = useState(null);
+          const [error, setError] = useState('');
+          const [page, setPage] = useState(1);
+          const [total, setTotal] = useState(0);
+          const [formData, setFormData] = useState({ name: '', email: '', role: 'user' });
+          const { auth, logout } = useAuth();
+          
+          useEffect(() => {
+            loadUsers();
+          }, [page]);
+          
+          const loadUsers = async () => {
+            try {
+              const allUsers = await api.getUsers(auth.token);
+              const start = (page - 1) * 3;
+              const paginatedUsers = allUsers.slice(start, start + 3);
+              setUsers(paginatedUsers);
+              setTotal(allUsers.length);
+            } catch (error) {
+              if (error.message === 'Invalid token' || error.message === 'Token expired') {
+                logout();
+                return;
+              }
+              console.error('Failed to load users:', error);
+            } finally {
+              setLoading(false);
+            }
+          };
+          
+          const handleSubmit = async (e) => {
+            e.preventDefault();
+            setError('');
+            try {
+              await api.createUser(formData, auth.token);
+              setFormData({ name: '', email: '', role: 'user' });
+              setShowForm(false);
+              loadUsers();
+            } catch (error) {
+              if (error.message === 'Invalid token' || error.message === 'Token expired') {
+                logout();
+                return;
+              }
+              setError(error.message);
+              console.error('Failed to create user:', error);
+            }
+          };
+          
+          const handleDeleteUser = (user) => {
+            setUserToDelete(user);
+            setShowDeleteModal(true);
+          };
+          
+          const confirmDeleteUser = async () => {
+            try {
+              await api.deleteUser(userToDelete.id, auth.token);
+              setShowDeleteModal(false);
+              setUserToDelete(null);
+              loadUsers();
+            } catch (error) {
+              if (error.message === 'Invalid token' || error.message === 'Token expired') {
+                logout();
+                return;
+              }
+              console.error('Failed to delete user:', error);
+            }
+          };
+          
+          const cancelDeleteUser = () => {
+            setShowDeleteModal(false);
+            setUserToDelete(null);
+          };
+          
+          if (loading) return React.createElement('div', { className: 'loading' }, 'Loading...');
+          
+          return React.createElement('div', { className: 'userContainer' },
+            React.createElement('div', { className: 'header' },
+              React.createElement('h2', null, 'Users'),
+              auth.user.role === 'admin' && React.createElement('button', {
+                onClick: () => setShowForm(true),
+                className: 'addButton'
+              }, 'Add User')
+            ),
+            showForm && React.createElement('div', { className: 'modal' },
+              React.createElement('div', { className: 'modalContent' },
+                React.createElement('form', { onSubmit: handleSubmit },
+                  React.createElement('h3', { className: 'formTitle' }, 'Create User'),
+                  error && React.createElement('div', { className: 'error' }, error),
+                  React.createElement('input', {
+                    type: 'text',
+                    placeholder: 'Name',
+                    value: formData.name,
+                    onChange: (e) => setFormData({...formData, name: e.target.value}),
+                    className: 'input',
+                    required: true
+                  }),
+                  React.createElement('input', {
+                    type: 'email',
+                    placeholder: 'Email',
+                    value: formData.email,
+                    onChange: (e) => setFormData({...formData, email: e.target.value}),
+                    className: 'input',
+                    required: true
+                  }),
+                  React.createElement('select', {
+                    value: formData.role,
+                    onChange: (e) => setFormData({...formData, role: e.target.value}),
+                    className: 'select'
+                  },
+                    React.createElement('option', { value: 'user' }, 'User'),
+                    React.createElement('option', { value: 'admin' }, 'Admin')
+                  ),
+                  React.createElement('div', { className: 'formActions' },
+                    React.createElement('button', {
+                      type: 'button',
+                      onClick: () => { setShowForm(false); setError(''); setFormData({ name: '', email: '', role: 'user' }); },
+                      className: 'cancelButton'
+                    }, 'Cancel'),
+                    React.createElement('button', {
+                      type: 'submit',
+                      className: 'submitButton'
+                    }, 'Create')
+                  )
+                )
+              )
+            ),
+            React.createElement('div', { className: 'userList' },
+              users.map(user =>
+                React.createElement('div', {
+                  key: user.id,
+                  className: 'userCard'
+                },
+                  React.createElement('div', { className: 'userInfo' },
+                    React.createElement('h4', null, user.name),
+                    React.createElement('p', null, user.email)
+                  ),
+                  React.createElement('div', { className: 'userActions' },
+                    React.createElement('span', {
+                      className: `roleBadge ${user.role === 'admin' ? 'roleAdmin' : 'roleUser'}`
+                    }, user.role),
+                    auth.user.role === 'admin' && user.id != auth.user.id && React.createElement('button', {
+                      onClick: () => handleDeleteUser(user),
+                      className: 'deleteButton'
+                    }, 'Delete')
+                  )
+                )
+              )
+            ),
+            React.createElement('div', { className: 'pagination' },
+              React.createElement('button', {
+                onClick: () => setPage(p => Math.max(1, p - 1)),
+                disabled: page === 1,
+                className: 'paginationButton'
+              }, 'Previous'),
+              React.createElement('span', { className: 'pageInfo' },
+                `Page ${page} of ${Math.ceil(total / 3)}`
+              ),
+              React.createElement('button', {
+                onClick: () => setPage(p => p + 1),
+                disabled: page >= Math.ceil(total / 3),
+                className: 'paginationButton'
+              }, 'Next')
+            ),
+            showDeleteModal && React.createElement('div', { className: 'modal' },
+              React.createElement('div', { className: 'modalContent deleteModal' },
+                React.createElement('h3', null, 'Delete User'),
+                React.createElement('p', null, 
+                  `Are you sure you want to delete user "${userToDelete?.name}"? This action cannot be undone.`
+                ),
+                React.createElement('div', { className: 'deleteActions' },
+                  React.createElement('button', {
+                    onClick: cancelDeleteUser,
+                    className: 'cancelButton'
+                  }, 'Cancel'),
+                  React.createElement('button', {
+                    onClick: confirmDeleteUser,
+                    className: 'submitButton'
+                  }, 'Delete')
+                )
+              )
+            )
+          );
+        };
+        
+        // App Component
+        const App = () => {
+          const AppContent = () => {
+            const { auth, logout } = useAuth();
+            const [currentView, setCurrentView] = useState('tasks');
+            
+            if (!auth.isAuthenticated) {
+              return React.createElement(Login);
+            }
+            
+            return React.createElement('div', { className: 'app' },
+              React.createElement(Navigation, { currentView, setCurrentView }),
+              currentView === 'tasks' ? React.createElement(Tasks, { key: 'tasks' }) : React.createElement(Users, { key: 'users' })
+            );
+          };
+          
+          return React.createElement(AuthProvider, null, React.createElement(AppContent));
+        };
+        
+        // Render App
+        const root = createRoot(document.getElementById('root'));
+        root.render(React.createElement(App));
+    </script>
+</body>
+</html>

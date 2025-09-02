@@ -1,0 +1,30 @@
+{
+  "name": "task-management-frontend",
+  "version": "1.0.0",
+  "private": true,
+  "dependencies": {
+    "react": "^18.2.0",
+    "react-dom": "^18.2.0",
+    "react-router-dom": "^6.8.0",
+    "serve": "^14.2.0",
+    "json-server": "^0.17.4"
+  },
+  "scripts": {
+    "start": "serve -s public -l 3000",
+    "dev": "serve -s public -l 3000",
+    "api": "json-server --watch db.json --port 3001",
+    "dev:full": "npm run api & npm run dev"
+  },
+  "browserslist": {
+    "production": [
+      ">0.2%",
+      "not dead",
+      "not op_mini all"
+    ],
+    "development": [
+      "last 1 chrome version",
+      "last 1 firefox version",
+      "last 1 safari version"
+    ]
+  }
+}
